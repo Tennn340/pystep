@@ -1,7 +1,7 @@
-import { CATEGORIES, CATEGORY_MAP, getMasteryStateClass } from './data/categories.js';
-import { PLACEMENT_QUESTIONS } from './data/placementTest.js';
-import { BEGINNER_LESSONS } from './data/lessons.js';
-import { ADAPTIVE_PROBLEMS } from './data/problems.js';
+import { CATEGORIES, CATEGORY_MAP, getMasteryStateClass } from './data/categories.js?v=2';
+import { generatePlacementQuestions } from './data/placementTest.js?v=2';
+import { BEGINNER_LESSONS } from './data/lessons.js?v=2';
+import { PROBLEM_TEMPLATES } from './data/problems.js?v=2';
 import {
   loadState,
   saveState,
@@ -9,16 +9,16 @@ import {
   getLevelInfo,
   applyMasteryDelta,
   createInitialMastery
-} from './store.js';
+} from './store.js?v=2';
 import {
   evaluatePlacementTest,
   getSortedCategoriesByMastery,
   selectNextAdaptiveProblem
-} from './adaptive.js';
-import { ensurePyodide, onPyodideStatusChange } from './pyodideRunner.js';
-import { renderRadarChartSVG } from './components/radarChart.js';
-import { mountCodeEditor, escapeHtml } from './components/codeEditor.js';
-import { icon } from './components/icons.js';
+} from './adaptive.js?v=2';
+import { ensurePyodide, onPyodideStatusChange } from './pyodideRunner.js?v=2';
+import { renderRadarChartSVG } from './components/radarChart.js?v=2';
+import { mountCodeEditor, escapeHtml } from './components/codeEditor.js?v=2';
+import { icon } from './components/icons.js?v=2';
 
 const appEl = document.getElementById('app');
 const toastContainer = document.getElementById('toast-container');
@@ -32,16 +32,20 @@ let currentView = state.onboarded
 
 let activeLessonId = null;
 let pyodideStatus = 'idle';
-let testSession = null;
-let dojoCurrent = null;
+let testSession = null; // { mode: 'initial'|'post-plan'|'retake', questions, index, mcqAnswers, codingPassed, codingSkipped }
+let dojoCurrent = null; // { problem, reason, cleared }
 
-function getProblemCode(problemId) {
-  const idx = ADAPTIVE_PROBLEMS.findIndex((p) => p.id === problemId);
+function getProblemCode(templateId) {
+  const idx = PROBLEM_TEMPLATES.findIndex((p) => p.id === templateId);
   return `P-${String(idx + 1).padStart(2, '0')}`;
 }
 
 function getLessonCode(step) {
   return `L-${String(step).padStart(2, '0')}`;
+}
+
+function isBeginnerPlanComplete() {
+  return state.completedLessons.length >= BEGINNER_LESSONS.length;
 }
 
 function showToast(message) {
@@ -67,37 +71,21 @@ function navigate(view, opts = {}) {
 }
 
 function ensureDojoProblem(forceNew = false) {
-  if (!forceNew && dojoCurrent && dojoCurrent.problem) return;
+  if (!forceNew && dojoCurrent && dojoCurrent.problem && !dojoCurrent.cleared) return;
 
-  if (!forceNew && state.currentAdaptiveProblemId) {
-    const existing = ADAPTIVE_PROBLEMS.find((p) => p.id === state.currentAdaptiveProblemId);
-    if (existing && !state.solvedProblems.includes(existing.id)) {
-      dojoCurrent = {
-        problem: existing,
-        reason: state.lastAdaptiveReason || {
-          type: 'weakness',
-          text: `弱点強化ターゲット：『${CATEGORY_MAP[existing.category].name}』を重点出題中`
-        },
-        cleared: false
-      };
-      return;
-    }
-  }
-
-  const prevId = dojoCurrent?.problem?.id || null;
-  const picked = selectNextAdaptiveProblem(state, prevId);
+  const prevTemplateId = dojoCurrent?.problem?.id || null;
+  const picked = selectNextAdaptiveProblem(state, prevTemplateId);
   dojoCurrent = {
     problem: picked.problem,
     reason: picked.reason,
     cleared: false
   };
-  state.currentAdaptiveProblemId = picked.problem.id;
-  state.lastAdaptiveReason = picked.reason;
-  saveState(state);
 }
 
-function startPlacementTest() {
+function startPlacementTest(mode = 'initial') {
   testSession = {
+    mode,
+    questions: generatePlacementQuestions(),
     index: 0,
     mcqAnswers: {},
     codingPassed: false,
@@ -107,10 +95,20 @@ function startPlacementTest() {
 }
 
 function startFromZero() {
+  const zeroBaseline = createInitialMastery(5);
   state.onboarded = true;
   state.recommendedMode = 'beginner';
   state.placementCompleted = false;
-  state.mastery = createInitialMastery(5);
+  state.mastery = { ...zeroBaseline };
+  if (!state.initialMastery) {
+    state.initialMastery = { ...zeroBaseline };
+    state.initialSummary = {
+      correctCount: 0,
+      totalCount: 6,
+      overallPercent: 0,
+      startedFromZero: true
+    };
+  }
   saveState(state);
   showToast('ゼロから学ぶ12ステップの基礎プランを作成しました');
   navigate('roadmap');
@@ -122,12 +120,27 @@ function finishPlacementTest(codingPassed, codingSkipped) {
     codingPassed,
     codingSkipped
   );
+  const mode = testSession.mode || 'initial';
+
+  // Preserve the very first baseline for Before vs. After comparison
+  if (!state.initialMastery) {
+    state.initialMastery = { ...result.mastery };
+    state.initialSummary = { ...result.summary };
+  }
+
   state.onboarded = true;
   state.placementCompleted = true;
+  state.lastDiagnosisMode = mode;
   state.mastery = result.mastery;
-  state.recommendedMode = result.recommendedMode;
   state.placementSummary = result.summary;
-  state.currentAdaptiveProblemId = null;
+
+  if (mode === 'post-plan') {
+    state.postPlanDiagnosisCompleted = true;
+    state.recommendedMode = 'adaptive';
+  } else {
+    state.recommendedMode = result.recommendedMode;
+  }
+
   saveState(state);
   dojoCurrent = null;
   navigate('result');
@@ -193,7 +206,7 @@ function renderWelcomeView() {
         <div>
           <div style="font-weight:700; font-size:0.9rem; color:var(--ink);">前回の学習記録を復元しました</div>
           <div class="mono tabular" style="font-size:0.82rem; color:var(--ink-muted);">
-            基礎レッスン ${state.completedLessons.length}/${BEGINNER_LESSONS.length} 完了 · 道場クリア ${state.solvedProblems.length}/${ADAPTIVE_PROBLEMS.length} 問 · ${state.xp} XP
+            基礎レッスン ${state.completedLessons.length}/${BEGINNER_LESSONS.length} 完了 · 道場クリア累計 ${state.totalDojoClears} 問 · ${state.xp} XP
           </div>
         </div>
         <div style="display:flex; gap:0.5rem;">
@@ -214,7 +227,7 @@ function renderWelcomeView() {
           <div>
             <h1>実力診断から始まる<br />Python 適応型学習ワークベンチ</h1>
             <p class="prose" style="margin:0;">
-              インストールもアカウント登録も不要。まず約2分のレベル診断で6分野の習熟度を測定し、未経験の方には0から学ぶ12ステップの基礎プランを、経験者には弱点分野を重点出題するプログラミング道場を提供します。
+              インストールもアカウント登録も不要。まず約2分のレベル診断で6分野の習熟度を測定し、未経験の方には0から学ぶ12ステップの基礎プラン（完走後に卒業診断つき）を、経験者には毎回問題が変わる弱点強化道場を提供します。
             </p>
           </div>
           <div class="welcome-actions">
@@ -231,22 +244,22 @@ function renderWelcomeView() {
           <div class="spec-row">
             <div class="spec-code tabular">STEP 01</div>
             <div>
-              <h2>レベル診断テスト（全7問・約2分）</h2>
-              <p>6つの基本領域から選択6問＋スキップ可能な実技1問を出題。今の得意・苦手を6軸スコアで可視化します。</p>
+              <h2>レベル診断テスト（全7問・毎回動的生成）</h2>
+              <p>6つの基本領域から選択6問＋スキップ可能な実技1問を出題。基礎プラン完走後にも再診断で成長を比較できます。</p>
             </div>
           </div>
           <div class="spec-row">
             <div class="spec-code tabular">ROUTE A</div>
             <div>
               <h2>0から学ぶ基礎プラン（L-01 〜 L-12）</h2>
-              <p>未経験者向け。短い解説を読みながらブラウザ上でPythonを書き、自動テストをクリアして1ステップずつ進みます。</p>
+              <p>未経験者向け。短い解説とブラウザ実行で12ステップを完走後、卒業レベル診断で伸びを確認します。</p>
             </div>
           </div>
           <div class="spec-row">
             <div class="spec-code tabular">ROUTE B</div>
             <div>
-              <h2>弱点強化アダプティブ道場（P-01 〜 P-18）</h2>
-              <p>経験者向け。習熟度が低い分野を優先的に出題し、1問クリアするたびに最新の弱点に合わせた次の課題が現れます。</p>
+              <h2>弱点強化アダプティブ道場（毎回新規生成）</h2>
+              <p>24種の問題テンプレートから数値・条件・テストケースを毎回ランダム生成。苦手分野を無限に鍛えられます。</p>
             </div>
           </div>
         </div>
@@ -258,8 +271,8 @@ function renderWelcomeView() {
           <p>Pyodide（WebAssembly）により、環境構築なしで本物のPythonコードを実行・自動採点します。</p>
         </div>
         <div class="footer-cell">
-          <div class="footer-cell-title">${icon('chart', 'icon-sm')}<span>6分野の習熟度を常時更新</span></div>
-          <p>基本・条件分岐・繰り返し・リスト/辞書・関数・アルゴリズムの伸びをレーダーと数値で確認できます。</p>
+          <div class="footer-cell-title">${icon('chart', 'icon-sm')}<span>初回 vs 完走後の成長を可視化</span></div>
+          <p>基礎プラン完走後の卒業診断では、初回との習熟度比較をレーダー重ね合わせと増減値で確認できます。</p>
         </div>
         <div class="footer-cell">
           <div class="footer-cell-title">${icon('check', 'icon-sm')}<span>ローカル自動保存・ログイン不要</span></div>
@@ -272,15 +285,22 @@ function renderWelcomeView() {
 
 function renderPlacementView() {
   if (!testSession) {
-    startPlacementTest();
+    startPlacementTest('initial');
     return '';
   }
 
-  const total = PLACEMENT_QUESTIONS.length;
-  const q = PLACEMENT_QUESTIONS[testSession.index];
+  const questions = testSession.questions;
+  const total = questions.length;
+  const q = questions[testSession.index];
   const cat = CATEGORY_MAP[q.category];
   const qCode = `Q-${String(testSession.index + 1).padStart(2, '0')}`;
   const progressPct = Math.round(((testSession.index + 1) / total) * 100);
+  const testTitle =
+    testSession.mode === 'post-plan'
+      ? '基礎プラン完走・卒業レベル診断'
+      : testSession.mode === 'retake'
+      ? 'レベル診断テスト（再診断）'
+      : 'レベル診断テスト';
 
   if (q.type === 'mcq') {
     const selectedIdx = testSession.mcqAnswers[q.id]?.selectedIndex;
@@ -290,7 +310,7 @@ function renderPlacementView() {
         <div class="test-wrap">
           <div class="sheet" style="overflow:hidden;">
             <div class="sheet-header">
-              <span class="sheet-title mono tabular">レベル診断テスト · ${qCode} / 0${total}</span>
+              <span class="sheet-title mono tabular">${testTitle} · ${qCode} / 0${total}</span>
               <span class="code-tag accent">${icon(cat.iconKey, 'icon-sm')} ${cat.code} ${cat.name}</span>
             </div>
             <div class="progress-track">
@@ -337,7 +357,7 @@ function renderPlacementView() {
       <div class="test-wrap">
         <div class="sheet" style="overflow:hidden;">
           <div class="sheet-header">
-            <span class="sheet-title mono tabular">レベル診断テスト · ${qCode} / 0${total}（実技・スキップ可）</span>
+            <span class="sheet-title mono tabular">${testTitle} · ${qCode} / 0${total}（実技・スキップ可）</span>
             <span class="code-tag accent">${icon(cat.iconKey, 'icon-sm')} ${cat.code} ${cat.name}</span>
           </div>
           <div class="progress-track">
@@ -374,12 +394,14 @@ function renderMasteryLegend() {
   `;
 }
 
-function renderMasteryBreakdown(mastery) {
+function renderMasteryBreakdown(mastery, baselineMastery = null) {
   const sorted = getSortedCategoriesByMastery(mastery);
   const weakIds = new Set(sorted.slice(0, 2).map((c) => c.id));
 
   return CATEGORIES.map((cat) => {
     const score = mastery[cat.id] ?? 0;
+    const baseScore = baselineMastery ? baselineMastery[cat.id] ?? 0 : null;
+    const delta = baseScore !== null ? score - baseScore : null;
     const isWeak = weakIds.has(cat.id) && score < 70;
     const isStrong = score >= 70;
     const stateCls = getMasteryStateClass(score);
@@ -391,7 +413,13 @@ function renderMasteryBreakdown(mastery) {
             ${icon(cat.iconKey, 'icon-sm')}
             <span>${cat.name}</span>
           </span>
-          <div style="display:flex; align-items:center; gap:0.5rem;">
+          <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap; justify-content:flex-end;">
+            ${
+              delta !== null
+                ? `<span class="mono tabular" style="font-size:0.76rem; color:var(--ink-muted);">初回 ${baseScore}% →</span>
+                   <span class="code-tag ${delta > 0 ? 'pass' : ''} mono tabular">${delta >= 0 ? `+${delta}%` : `${delta}%`}</span>`
+                : ''
+            }
             ${isWeak ? `<span class="code-tag fail">要強化</span>` : ''}
             ${isStrong ? `<span class="code-tag pass">習得</span>` : ''}
             <span class="mono tabular" style="font-weight:700; min-width:38px; text-align:right;">${score}%</span>
@@ -411,7 +439,14 @@ function renderResultView() {
     totalCount: 6,
     overallPercent: 0
   };
-  const isBeginner = state.recommendedMode === 'beginner';
+  const isPostPlan = state.lastDiagnosisMode === 'post-plan';
+  const showComparison =
+    (isPostPlan || state.lastDiagnosisMode === 'retake') && Boolean(state.initialMastery);
+  const baseline = showComparison ? state.initialMastery : null;
+  const initPct = state.initialSummary?.overallPercent ?? 0;
+  const overallDelta = summary.overallPercent - initPct;
+
+  const isBeginner = !isPostPlan && state.recommendedMode === 'beginner';
   const weakCats = getSortedCategoriesByMastery(state.mastery).slice(0, 2);
 
   return `
@@ -420,20 +455,29 @@ function renderResultView() {
         <div style="max-width:680px;">
           <h1>
             ${
-              isBeginner
+              isPostPlan
+                ? '基礎プラン完走・卒業レベル診断の成長レポート'
+                : isBeginner
                 ? 'おすすめルート：0から学ぶ「基礎プラン（12ステップ）」'
                 : 'おすすめルート：「弱点強化アダプティブ道場」'
             }
           </h1>
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.75rem;">
-            <span class="code-tag accent mono tabular">正答率 ${summary.overallPercent}%（${summary.correctCount} / ${summary.totalCount} 問）</span>
-            <span class="code-tag fail">重点対象：${weakCats.map((c) => c.name).join('・')}</span>
+            <span class="code-tag accent mono tabular">今回の正答率 ${summary.overallPercent}%（${summary.correctCount} / ${summary.totalCount} 問）</span>
+            ${
+              showComparison
+                ? `<span class="code-tag ${overallDelta >= 0 ? 'pass' : 'warn'} mono tabular">初回 ${initPct}% → 今回 ${summary.overallPercent}%（${overallDelta >= 0 ? `+${overallDelta}%` : `${overallDelta}%`}）</span>`
+                : ''
+            }
+            <span class="code-tag fail">次の重点対象：${weakCats.map((c) => c.name).join('・')}</span>
           </div>
           <p class="prose" style="margin:0;">
             ${
-              isBeginner
-                ? 'Pythonの基礎構文から順番に動かしながら学べる12ステップのカリキュラムを用意しました。完了後はそのまま弱点強化道場へ進めます。'
-                : `基礎力は身についています。伸びしろの大きい「${weakCats.map((c) => c.name).join('・')}」を中心に、1問クリアするたびに次の課題が自動選定される道場から始めましょう。`
+              isPostPlan
+                ? `全12ステップの基礎プランお疲れさまでした！初回からの伸びを確認したうえで、残った弱点「${weakCats.map((c) => c.name).join('・')}」を中心に毎回問題が変わる弱点強化道場へ進みましょう。`
+                : isBeginner
+                ? 'Pythonの基礎構文から順番に動かしながら学べる12ステップのカリキュラムを用意しました。完了後は卒業レベル診断で成長を測り、道場へ進めます。'
+                : `基礎力は身についています。伸びしろの大きい「${weakCats.map((c) => c.name).join('・')}」を中心に、毎回新しく問題が生成される弱点強化道場から始めましょう。`
             }
           </p>
         </div>
@@ -446,7 +490,7 @@ function renderResultView() {
               `
               : `
                 <button class="btn btn-primary btn-lg" data-nav="dojo"><span>弱点強化道場を始める</span>${icon('arrowRight', 'icon-sm')}</button>
-                <button class="btn btn-secondary" data-nav="roadmap">基礎プランで復習する</button>
+                <button class="btn btn-secondary" data-nav="roadmap">基礎プランを見る</button>
               `
           }
         </div>
@@ -455,20 +499,30 @@ function renderResultView() {
       <div class="result-grid">
         <section class="sheet">
           <div class="sheet-header">
-            <span class="sheet-title">6分野スキルバランス</span>
+            <span class="sheet-title">6分野スキルバランス${showComparison ? '（初回 vs 今回）' : ''}</span>
           </div>
           <div class="sheet-pad radar-wrap">
-            ${renderRadarChartSVG(state.mastery, 290)}
+            ${renderRadarChartSVG(state.mastery, 290, baseline)}
+            ${
+              showComparison
+                ? `
+              <div class="mastery-legend" style="margin-top:0.5rem;">
+                <span class="legend-item"><span style="width:16px; border-top:2px dashed #78716c; display:inline-block;"></span>初回（Before）</span>
+                <span class="legend-item"><span style="width:16px; border-top:2px solid #0052cc; display:inline-block;"></span>今回（After）</span>
+              </div>
+            `
+                : ''
+            }
           </div>
         </section>
 
         <section class="sheet">
           <div class="sheet-header">
-            <span class="sheet-title">分野別習熟度</span>
+            <span class="sheet-title">分野別習熟度${showComparison ? '（成長比較）' : ''}</span>
             ${renderMasteryLegend()}
           </div>
           <div class="mastery-table">
-            ${renderMasteryBreakdown(state.mastery)}
+            ${renderMasteryBreakdown(state.mastery, baseline)}
           </div>
         </section>
       </div>
@@ -481,6 +535,7 @@ function renderRoadmapView() {
   const completedCount = completedSet.size;
   const totalCount = BEGINNER_LESSONS.length;
   const pct = Math.round((completedCount / totalCount) * 100);
+  const allDone = completedCount >= totalCount;
   const nextLesson =
     BEGINNER_LESSONS.find((l) => !completedSet.has(l.id)) || BEGINNER_LESSONS[BEGINNER_LESSONS.length - 1];
 
@@ -534,9 +589,9 @@ function renderRoadmapView() {
       <section class="roadmap-summary">
         <div>
           <h1>ゼロから学ぶPython 基礎プラン（全12ステップ）</h1>
-          <p class="prose" style="margin:0;">短い解説とハンズオン演習を1セットずつ進め、基本構文から関数の設計までを順番に身につけます。</p>
+          <p class="prose" style="margin:0;">短い解説とハンズオン演習を1セットずつ進め、全12ステップ完了後に「卒業レベル診断テスト」で成長を確認します。</p>
         </div>
-        <div style="min-width:260px;">
+        <div style="min-width:270px;">
           <div style="display:flex; justify-content:space-between; font-size:0.84rem; font-weight:700; margin-bottom:0.4rem;">
             <span>完了進捗</span>
             <span class="mono tabular">${completedCount} / ${totalCount} (${pct}%)</span>
@@ -545,14 +600,32 @@ function renderRoadmapView() {
             <div class="progress-fill" style="width:${pct}%"></div>
           </div>
           ${
-            completedCount === totalCount
-              ? `<button class="btn btn-pass btn-sm" data-nav="dojo" style="width:100%;">基礎プラン完了 — 弱点強化道場へ ${icon('arrowRight', 'icon-sm')}</button>`
+            allDone
+              ? `<button class="btn btn-pass btn-sm" data-action="start-post-plan-test" style="width:100%;">
+                  <span>全12ステップ完了 — 卒業レベル診断を受ける</span>${icon('arrowRight', 'icon-sm')}
+                </button>`
               : `<button class="btn btn-primary btn-sm" data-action="open-lesson" data-lesson-id="${nextLesson.id}" style="width:100%;">${getLessonCode(nextLesson.step)} を続ける ${icon('arrowRight', 'icon-sm')}</button>`
           }
         </div>
       </section>
 
       ${groupsHtml}
+
+      <section class="sheet sheet-pad" style="margin-top:1.25rem; display:flex; justify-content:space-between; align-items:center; gap:1rem; flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:0.98rem;">FINAL STEP：卒業レベル診断テスト（全7問）</strong>
+          <p style="margin:0.2rem 0 0; font-size:0.86rem; color:var(--ink-muted);">
+            ${
+              allDone
+                ? '全12ステップを完走しました！最初の診断と同じ形式（毎回ランダム生成）で実力を測り、初回からの成長を比較しましょう。'
+                : `L-01〜L-12をすべて終えると解放されます（現在 ${completedCount}/${totalCount} 完了）。`
+            }
+          </p>
+        </div>
+        <button class="btn ${allDone ? 'btn-pass' : 'btn-secondary'}" data-action="start-post-plan-test" ${allDone ? '' : 'disabled'}>
+          <span>${state.postPlanDiagnosisCompleted ? '卒業レベル診断をもう一度受ける' : '卒業レベル診断を受ける'}</span>${icon('arrowRight', 'icon-sm')}
+        </button>
+      </section>
     </main>
   `;
 }
@@ -563,6 +636,7 @@ function renderLessonView() {
   const cat = CATEGORY_MAP[lesson.category];
   const isDone = state.completedLessons.includes(lesson.id);
   const nextLesson = BEGINNER_LESSONS.find((l) => l.step === lesson.step + 1);
+  const allDone = isBeginnerPlanComplete();
 
   return `
     <main class="container-wide">
@@ -614,12 +688,14 @@ function renderLessonView() {
               <div class="clear-banner">
                 <div>
                   <h3>${getLessonCode(lesson.step)} はクリア済みです</h3>
-                  <p>次のステップへ進んで基礎を固めましょう。</p>
+                  <p>${allDone ? '全12ステップ完走！卒業レベル診断で成長を確かめましょう。' : '次のステップへ進んで基礎を固めましょう。'}</p>
                 </div>
                 ${
-                  nextLesson
+                  allDone
+                    ? `<button class="btn btn-pass" data-action="start-post-plan-test"><span>卒業レベル診断テストを受ける</span>${icon('arrowRight', 'icon-sm')}</button>`
+                    : nextLesson
                     ? `<button class="btn btn-pass" data-action="open-lesson" data-lesson-id="${nextLesson.id}"><span>次へ（${getLessonCode(nextLesson.step)}）</span>${icon('arrowRight', 'icon-sm')}</button>`
-                    : `<button class="btn btn-primary" data-nav="dojo"><span>弱点強化道場へ進む</span>${icon('arrowRight', 'icon-sm')}</button>`
+                    : `<button class="btn btn-secondary" data-nav="roadmap">残りのステップを確認する</button>`
                 }
               </div>
             `
@@ -676,10 +752,10 @@ function renderDojoView() {
         </div>
         <div style="display:flex; gap:0.65rem; align-items:center;">
           <span id="dojo-solved-count" class="mono tabular" style="font-size:0.84rem; font-weight:600; color:var(--ink-muted);">
-            クリア済み ${state.solvedProblems.length} / ${ADAPTIVE_PROBLEMS.length} 問
+            累計クリア ${state.totalDojoClears} 問（${state.solvedProblems.length}/${PROBLEM_TEMPLATES.length} 種）
           </span>
           <button class="btn btn-secondary btn-sm" data-action="next-dojo-problem">
-            ${icon('refresh', 'icon-sm')}<span>別の問題に切替</span>
+            ${icon('refresh', 'icon-sm')}<span>新しい問題へ切替</span>
           </button>
         </div>
       </div>
@@ -693,6 +769,7 @@ function renderDojoView() {
           <h1>${escapeHtml(problem.title)}</h1>
           <div class="spec-meta-row">
             <span class="code-tag accent mono tabular">${pCode}</span>
+            <span class="code-tag mono tabular">${escapeHtml(problem.variantTag)}</span>
             <span class="code-tag">${icon(cat.iconKey, 'icon-sm')} ${cat.name}</span>
             <span class="code-tag ${diffLabel.cls}">${diffLabel.text}</span>
             <span class="mono tabular" style="margin-left:auto; font-size:0.8rem; font-weight:600; color:var(--ink-muted);">+${problem.xp} XP · 習熟度 +${problem.masteryGain}%</span>
@@ -723,11 +800,11 @@ function renderDojoView() {
                 ? `
               <div class="clear-banner">
                 <div>
-                  <h3>${pCode} クリア — ${cat.name} の習熟度が更新されました</h3>
-                  <p>最新の習熟度バランスから次の問題を自動選定します。</p>
+                  <h3>${pCode}（${escapeHtml(problem.variantTag)}）クリア</h3>
+                  <p>最新の習熟度バランスから次の新しい問題を動的生成します。</p>
                 </div>
                 <button class="btn btn-pass" data-action="next-dojo-problem">
-                  <span>次の問題へ進む</span>${icon('arrowRight', 'icon-sm')}
+                  <span>次の新しい問題へ進む</span>${icon('arrowRight', 'icon-sm')}
                 </button>
               </div>
             `
@@ -743,6 +820,7 @@ function renderDojoView() {
 function renderDashboardView() {
   const { level, currentLevelXp, nextLevelXp } = getLevelInfo(state.xp);
   const weakCats = getSortedCategoriesByMastery(state.mastery).slice(0, 2);
+  const hasBaseline = Boolean(state.initialMastery) && (state.postPlanDiagnosisCompleted || state.totalDojoClears > 0 || state.completedLessons.length > 0);
 
   return `
     <main class="container">
@@ -755,7 +833,7 @@ function renderDashboardView() {
         </div>
         <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
           <button class="btn btn-primary btn-sm" data-nav="dojo">${icon('target', 'icon-sm')}<span>弱点強化道場へ</span></button>
-          <button class="btn btn-secondary btn-sm" data-action="start-test">${icon('refresh', 'icon-sm')}<span>診断テストを受け直す</span></button>
+          <button class="btn btn-secondary btn-sm" data-action="retake-test">${icon('refresh', 'icon-sm')}<span>レベル診断を受け直す</span></button>
         </div>
       </div>
 
@@ -771,22 +849,32 @@ function renderDashboardView() {
         <div class="kpi-cell">
           <div class="kpi-label">基礎プラン完了</div>
           <div class="kpi-value mono tabular">${state.completedLessons.length} / ${BEGINNER_LESSONS.length}</div>
-          <div class="kpi-sub">L-01 〜 L-12 基礎カリキュラム</div>
+          <div class="kpi-sub">${state.postPlanDiagnosisCompleted ? '卒業レベル診断 完了済み' : isBeginnerPlanComplete() ? '卒業レベル診断が受けられます' : 'L-01 〜 L-12 基礎カリキュラム'}</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">弱点強化道場クリア</div>
-          <div class="kpi-value mono tabular">${state.solvedProblems.length} / ${ADAPTIVE_PROBLEMS.length}</div>
-          <div class="kpi-sub mono tabular">連続クリア数：${state.streak}</div>
+          <div class="kpi-label">弱点強化道場 累計クリア</div>
+          <div class="kpi-value mono tabular">${state.totalDojoClears} 問</div>
+          <div class="kpi-sub mono tabular">攻略済みテンプレート ${state.solvedProblems.length}/${PROBLEM_TEMPLATES.length} · 連続 ${state.streak}</div>
         </div>
       </div>
 
       <div class="result-grid">
         <section class="sheet">
           <div class="sheet-header">
-            <span class="sheet-title">6分野スキルレーダー</span>
+            <span class="sheet-title">6分野スキルレーダー${hasBaseline ? '（初回 vs 現在）' : ''}</span>
           </div>
           <div class="sheet-pad radar-wrap">
-            ${renderRadarChartSVG(state.mastery, 290)}
+            ${renderRadarChartSVG(state.mastery, 290, hasBaseline ? state.initialMastery : null)}
+            ${
+              hasBaseline
+                ? `
+              <div class="mastery-legend" style="margin-top:0.5rem;">
+                <span class="legend-item"><span style="width:16px; border-top:2px dashed #78716c; display:inline-block;"></span>初回（Before）</span>
+                <span class="legend-item"><span style="width:16px; border-top:2px solid #0052cc; display:inline-block;"></span>現在（After）</span>
+              </div>
+            `
+                : ''
+            }
           </div>
         </section>
 
@@ -796,7 +884,7 @@ function renderDashboardView() {
             ${renderMasteryLegend()}
           </div>
           <div class="mastery-table">
-            ${renderMasteryBreakdown(state.mastery)}
+            ${renderMasteryBreakdown(state.mastery, hasBaseline ? state.initialMastery : null)}
           </div>
         </section>
       </div>
@@ -829,7 +917,7 @@ function render() {
 function mountDynamicEditors() {
   const placementEditorEl = document.getElementById('placement-code-editor');
   if (placementEditorEl && testSession) {
-    const q = PLACEMENT_QUESTIONS[testSession.index];
+    const q = testSession.questions[testSession.index];
     mountCodeEditor(placementEditorEl, {
       starterCode: q.starterCode,
       testCases: q.testCases,
@@ -864,18 +952,27 @@ function mountDynamicEditors() {
           showToast(`${getLessonCode(lesson.step)} クリア (+${lesson.xp} XP)`);
         }
 
+        const allDoneNow = isBeginnerPlanComplete();
         const slot = document.getElementById('lesson-clear-slot');
         if (slot) {
           slot.innerHTML = `
             <div class="clear-banner">
               <div>
-                <h3>${getLessonCode(lesson.step)} クリア</h3>
-                <p>${alreadyDone ? '復習完了です。' : `+${lesson.xp} XP 獲得 — 「${CATEGORY_MAP[lesson.category].name}」の習熟度が上昇しました。`}</p>
+                <h3>${allDoneNow ? '基礎プラン全12ステップ完走！' : `${getLessonCode(lesson.step)} クリア`}</h3>
+                <p>${
+                  allDoneNow
+                    ? 'おめでとうございます！最初に受けたテストと同様の「卒業レベル診断テスト」で成長を確かめましょう。'
+                    : alreadyDone
+                    ? '復習完了です。'
+                    : `+${lesson.xp} XP 獲得 — 「${CATEGORY_MAP[lesson.category].name}」の習熟度が上昇しました。`
+                }</p>
               </div>
               ${
-                nextLesson
+                allDoneNow
+                  ? `<button class="btn btn-pass" data-action="start-post-plan-test"><span>卒業レベル診断テストを受ける</span>${icon('arrowRight', 'icon-sm')}</button>`
+                  : nextLesson
                   ? `<button class="btn btn-pass" data-action="open-lesson" data-lesson-id="${nextLesson.id}"><span>次へ（${getLessonCode(nextLesson.step)}）</span>${icon('arrowRight', 'icon-sm')}</button>`
-                  : `<button class="btn btn-primary" data-nav="dojo"><span>基礎プラン完了 — 弱点強化道場へ</span>${icon('arrowRight', 'icon-sm')}</button>`
+                  : `<button class="btn btn-secondary" data-nav="roadmap">基礎プラン一覧へ戻る</button>`
               }
             </div>
           `;
@@ -897,26 +994,26 @@ function mountDynamicEditors() {
       testCases: problem.testCases,
       runButtonLabel: '提出して採点する',
       onPass: () => {
-        const firstTime = !state.solvedProblems.includes(problem.id);
-        if (firstTime) {
+        const firstTemplateClear = !state.solvedProblems.includes(problem.id);
+        if (firstTemplateClear) {
           state.solvedProblems.push(problem.id);
         }
-        const xpGain = firstTime ? problem.xp : Math.round(problem.xp * 0.4);
-        const masteryGain = firstTime ? problem.masteryGain : 8;
+        state.totalDojoClears += 1;
+        const xpGain = problem.xp;
+        const masteryGain = firstTemplateClear ? problem.masteryGain : Math.max(8, Math.round(problem.masteryGain * 0.6));
         state.xp += xpGain;
         state.streak += 1;
         applyMasteryDelta(state, problem.category, masteryGain);
-        state.currentAdaptiveProblemId = null;
         saveState(state);
 
         dojoCurrent.cleared = true;
-        showToast(`${pCode} クリア (+${xpGain} XP / ${cat.shortName} +${masteryGain}%)`);
+        showToast(`${pCode}（${problem.variantTag}）クリア (+${xpGain} XP)`);
 
         const strip = document.getElementById('dojo-mastery-strip');
         if (strip) strip.innerHTML = renderSkillStrip(problem.category);
         const solvedCountEl = document.getElementById('dojo-solved-count');
         if (solvedCountEl) {
-          solvedCountEl.textContent = `クリア済み ${state.solvedProblems.length} / ${ADAPTIVE_PROBLEMS.length} 問`;
+          solvedCountEl.textContent = `累計クリア ${state.totalDojoClears} 問（${state.solvedProblems.length}/${PROBLEM_TEMPLATES.length} 種）`;
         }
         updateNavbarStats();
 
@@ -926,10 +1023,10 @@ function mountDynamicEditors() {
             <div class="clear-banner">
               <div>
                 <h3>${pCode} クリア — 『${cat.name}』が ${state.mastery[problem.category]}% に上昇</h3>
-                <p>+${xpGain} XP 獲得（連続クリア ${state.streak}）— 最新の習熟度から次の問題を出題できます。</p>
+                <p>+${xpGain} XP 獲得（連続クリア ${state.streak}）— 次のボタンで新しい問題を動的生成します。</p>
               </div>
               <button class="btn btn-pass" data-action="next-dojo-problem">
-                <span>次の問題へ進む</span>${icon('arrowRight', 'icon-sm')}
+                <span>次の新しい問題へ進む</span>${icon('arrowRight', 'icon-sm')}
               </button>
             </div>
           `;
@@ -954,7 +1051,15 @@ function bindEvents() {
   });
 
   appEl.querySelectorAll('[data-action="start-test"]').forEach((el) => {
-    el.onclick = () => startPlacementTest();
+    el.onclick = () => startPlacementTest('initial');
+  });
+
+  appEl.querySelectorAll('[data-action="retake-test"]').forEach((el) => {
+    el.onclick = () => startPlacementTest('retake');
+  });
+
+  appEl.querySelectorAll('[data-action="start-post-plan-test"]').forEach((el) => {
+    el.onclick = () => startPlacementTest('post-plan');
   });
 
   appEl.querySelectorAll('[data-action="start-zero"]').forEach((el) => {
@@ -963,7 +1068,7 @@ function bindEvents() {
 
   appEl.querySelectorAll('[data-action="select-mcq"]').forEach((el) => {
     el.onclick = () => {
-      const q = PLACEMENT_QUESTIONS[testSession.index];
+      const q = testSession.questions[testSession.index];
       const idx = Number(el.dataset.idx);
       testSession.mcqAnswers[q.id] = {
         category: q.category,
@@ -986,7 +1091,7 @@ function bindEvents() {
 
   appEl.querySelectorAll('[data-action="next-q"]').forEach((el) => {
     el.onclick = () => {
-      if (testSession.index < PLACEMENT_QUESTIONS.length - 1) {
+      if (testSession.index < testSession.questions.length - 1) {
         testSession.index += 1;
         window.scrollTo({ top: 0, behavior: 'smooth' });
         render();
@@ -1020,7 +1125,7 @@ function bindEvents() {
     el.onclick = () => {
       ensureDojoProblem(true);
       render();
-      showToast('最新の習熟度に合わせて新しい問題を出題しました');
+      showToast('新しい問題を動的生成しました');
     };
   });
 

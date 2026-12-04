@@ -15,14 +15,17 @@ export function getDefaultState() {
     onboarded: false,
     recommendedMode: null, // 'beginner' | 'adaptive'
     placementCompleted: false,
-    placementSummary: null, // { correctCount, totalCount, skippedCode, timestamp }
+    placementSummary: null,
+    initialMastery: null, // Baseline captured on first diagnosis or 0-start
+    initialSummary: null,
+    postPlanDiagnosisCompleted: false,
+    lastDiagnosisMode: 'initial', // 'initial' | 'post-plan' | 'retake'
     mastery: createInitialMastery(0),
     completedLessons: [],
-    solvedProblems: [],
+    solvedProblems: [], // Unique template IDs solved at least once
+    totalDojoClears: 0, // Total dynamic problem clears (endless)
     xp: 0,
-    streak: 0,
-    currentAdaptiveProblemId: null,
-    lastAdaptiveReason: null
+    streak: 0
   };
 }
 
@@ -37,7 +40,11 @@ export function loadState() {
       mastery: {
         ...createInitialMastery(0),
         ...(parsed.mastery || {})
-      }
+      },
+      totalDojoClears:
+        typeof parsed.totalDojoClears === 'number'
+          ? parsed.totalDojoClears
+          : (parsed.solvedProblems || []).length
     };
   } catch {
     return getDefaultState();

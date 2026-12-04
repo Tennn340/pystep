@@ -1,6 +1,6 @@
 import { CATEGORIES } from '../data/categories.js';
 
-export function renderRadarChartSVG(mastery, size = 290) {
+export function renderRadarChartSVG(mastery, size = 290, baselineMastery = null) {
   const cx = size / 2;
   const cy = size / 2;
   const maxR = size * 0.33;
@@ -29,6 +29,16 @@ export function renderRadarChartSVG(mastery, size = 290) {
     const p = getPoint(i, 1);
     return `<line x1="${cx}" y1="${cy}" x2="${p.x.toFixed(1)}" y2="${p.y.toFixed(1)}" stroke="#d6d3d1" stroke-width="1" />`;
   }).join('');
+
+  let baselinePolyHtml = '';
+  if (baselineMastery) {
+    const basePts = CATEGORIES.map((cat, i) => {
+      const score = Math.max(6, baselineMastery[cat.id] ?? 0);
+      const p = getPoint(i, score / 100);
+      return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+    }).join(' ');
+    baselinePolyHtml = `<polygon points="${basePts}" fill="rgba(168, 162, 158, 0.12)" stroke="#78716c" stroke-width="1.5" stroke-dasharray="4 3" />`;
+  }
 
   const dataPoints = CATEGORIES.map((cat, i) => {
     const score = Math.max(8, mastery[cat.id] ?? 0);
@@ -64,6 +74,7 @@ export function renderRadarChartSVG(mastery, size = 290) {
     <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img" aria-label="Python 6分野スキルレーダーチャート">
       ${gridPolygons}
       ${axes}
+      ${baselinePolyHtml}
       <polygon points="${dataPoly}" fill="rgba(0, 82, 204, 0.12)" stroke="#0052cc" stroke-width="2" stroke-linejoin="miter" />
       ${dots}
       ${labels}

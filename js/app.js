@@ -173,7 +173,7 @@ function renderNavbar() {
             ${icon('map', 'icon-sm')}<span>基礎プラン</span>
           </button>
           <button class="nav-btn ${currentView === 'dojo' ? 'active' : ''}" data-nav="dojo">
-            ${icon('target', 'icon-sm')}<span>弱点強化道場</span>
+            ${icon('target', 'icon-sm')}<span>弱点強化プラン</span>
           </button>
           <button class="nav-btn ${currentView === 'dashboard' || currentView === 'result' ? 'active' : ''}" data-nav="dashboard">
             ${icon('chart', 'icon-sm')}<span>スキル分析</span>
@@ -206,7 +206,7 @@ function renderWelcomeView() {
         <div>
           <div style="font-weight:700; font-size:0.9rem; color:var(--ink);">前回の学習記録を復元しました</div>
           <div class="mono tabular" style="font-size:0.82rem; color:var(--ink-muted);">
-            基礎レッスン ${state.completedLessons.length}/${BEGINNER_LESSONS.length} 完了 · 道場クリア累計 ${state.totalDojoClears} 問 · ${state.xp} XP
+            基礎レッスン ${state.completedLessons.length}/${BEGINNER_LESSONS.length} 完了 · 弱点強化クリア累計 ${state.totalDojoClears} 問 · ${state.xp} XP
           </div>
         </div>
         <div style="display:flex; gap:0.5rem;">
@@ -227,7 +227,7 @@ function renderWelcomeView() {
           <div>
             <h1>実力診断から始まる<br />Python 適応型学習ワークベンチ</h1>
             <p class="prose" style="margin:0;">
-              インストールもアカウント登録も不要。まず約2分のレベル診断で6分野の習熟度を測定し、未経験の方には0から学ぶ12ステップの基礎プラン（完走後に卒業診断つき）を、経験者には毎回問題が変わる弱点強化道場を提供します。
+              インストールもアカウント登録も不要。まず約2分のレベル診断で6分野の習熟度を測定し、未経験の方には0から学ぶ12ステップの基礎プラン（完走後に卒業診断つき）を、経験者には毎回問題が変わる弱点強化プランを提供します。
             </p>
           </div>
           <div class="welcome-actions">
@@ -258,7 +258,7 @@ function renderWelcomeView() {
           <div class="spec-row">
             <div class="spec-code tabular">ROUTE B</div>
             <div>
-              <h2>弱点強化アダプティブ道場（毎回新規生成）</h2>
+              <h2>弱点強化プラン（毎回新規生成）</h2>
               <p>24種の問題テンプレートから数値・条件・テストケースを毎回ランダム生成。苦手分野を無限に鍛えられます。</p>
             </div>
           </div>
@@ -459,7 +459,7 @@ function renderResultView() {
                 ? '基礎プラン完走・卒業レベル診断の成長レポート'
                 : isBeginner
                 ? 'おすすめルート：0から学ぶ「基礎プラン（12ステップ）」'
-                : 'おすすめルート：「弱点強化アダプティブ道場」'
+                : 'おすすめルート：「弱点強化プラン（毎回新規生成）」'
             }
           </h1>
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.75rem;">
@@ -474,10 +474,10 @@ function renderResultView() {
           <p class="prose" style="margin:0;">
             ${
               isPostPlan
-                ? `全12ステップの基礎プランお疲れさまでした！初回からの伸びを確認したうえで、残った弱点「${weakCats.map((c) => c.name).join('・')}」を中心に毎回問題が変わる弱点強化道場へ進みましょう。`
+                ? `全12ステップの基礎プランお疲れさまでした！初回からの伸びを確認したうえで、残った弱点「${weakCats.map((c) => c.name).join('・')}」を中心に毎回問題が変わる弱点強化プランへ進みましょう。`
                 : isBeginner
-                ? 'Pythonの基礎構文から順番に動かしながら学べる12ステップのカリキュラムを用意しました。完了後は卒業レベル診断で成長を測り、道場へ進めます。'
-                : `基礎力は身についています。伸びしろの大きい「${weakCats.map((c) => c.name).join('・')}」を中心に、毎回新しく問題が生成される弱点強化道場から始めましょう。`
+                ? 'Pythonの基礎構文から順番に動かしながら学べる12ステップのカリキュラムを用意しました。完了後は卒業レベル診断で成長を測り、弱点強化プランへ進めます。'
+                : `基礎力は身についています。伸びしろの大きい「${weakCats.map((c) => c.name).join('・')}」を中心に、毎回新しく問題が生成される弱点強化プランから始めましょう。`
             }
           </p>
         </div>
@@ -486,10 +486,10 @@ function renderResultView() {
             isBeginner
               ? `
                 <button class="btn btn-primary btn-lg" data-nav="roadmap"><span>基礎プランを始める</span>${icon('arrowRight', 'icon-sm')}</button>
-                <button class="btn btn-secondary" data-nav="dojo">弱点強化道場を見る</button>
+                <button class="btn btn-secondary" data-nav="dojo">弱点強化プランを見る</button>
               `
               : `
-                <button class="btn btn-primary btn-lg" data-nav="dojo"><span>弱点強化道場を始める</span>${icon('arrowRight', 'icon-sm')}</button>
+                <button class="btn btn-primary btn-lg" data-nav="dojo"><span>弱点強化プランを始める</span>${icon('arrowRight', 'icon-sm')}</button>
                 <button class="btn btn-secondary" data-nav="roadmap">基礎プランを見る</button>
               `
           }
@@ -832,7 +832,7 @@ function renderDashboardView() {
           </p>
         </div>
         <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" data-nav="dojo">${icon('target', 'icon-sm')}<span>弱点強化道場へ</span></button>
+          <button class="btn btn-primary btn-sm" data-nav="dojo">${icon('target', 'icon-sm')}<span>弱点強化プランへ</span></button>
           <button class="btn btn-secondary btn-sm" data-action="retake-test">${icon('refresh', 'icon-sm')}<span>レベル診断を受け直す</span></button>
         </div>
       </div>
@@ -852,7 +852,7 @@ function renderDashboardView() {
           <div class="kpi-sub">${state.postPlanDiagnosisCompleted ? '卒業レベル診断 完了済み' : isBeginnerPlanComplete() ? '卒業レベル診断が受けられます' : 'L-01 〜 L-12 基礎カリキュラム'}</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">弱点強化道場 累計クリア</div>
+          <div class="kpi-label">弱点強化プラン 累計クリア</div>
           <div class="kpi-value mono tabular">${state.totalDojoClears} 問</div>
           <div class="kpi-sub mono tabular">攻略済みテンプレート ${state.solvedProblems.length}/${PROBLEM_TEMPLATES.length} · 連続 ${state.streak}</div>
         </div>
